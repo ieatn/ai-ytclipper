@@ -1,15 +1,12 @@
-
 'use client';
 
 import { useState } from 'react';
 
 export default function Home() {
-  const [videoUrl, setVideoUrl] = useState('');
+  const [videoUrl, setVideoUrl] = useState('https://www.youtube.com/watch?v=q565mC3KeW4');
   const [videoId, setVideoId] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState('');
-  const [clips, setClips] = useState<{text: string, id: number}[]>([]);
-  const [isGenerating, setIsGenerating] = useState(false);
 
   const extractVideoId = (url: string): string | null => {
     const patterns = [
@@ -24,7 +21,7 @@ export default function Home() {
     return null;
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
     setIsLoading(true);
@@ -36,52 +33,9 @@ export default function Home() {
       return;
     }
 
-    try {
-      const response = await fetch('http://localhost:4999/api/video', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ url: videoUrl }),
-      });
-
-      if (response.ok) {
-        setVideoId(id);
-        setClips([]); // Reset clips when loading new video
-      } else {
-        setError('Failed to process video URL');
-      }
-    } catch (err) {
-      setError('Failed to connect to server');
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  const handleGenerateClips = async () => {
-    setError('');
-    setIsGenerating(true);
-
-    try {
-      const response = await fetch('http://localhost:4999/api/generate-clips', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ url: videoUrl }),
-      });
-
-      if (response.ok) {
-        const data = await response.json();
-        setClips(data.clips);
-      } else {
-        setError('Failed to generate clips');
-      }
-    } catch (err) {
-      setError('Failed to connect to server');
-    } finally {
-      setIsGenerating(false);
-    }
+    // Directly set the video ID without backend call
+    setVideoId(id);
+    setIsLoading(false);
   };
 
   return (
@@ -135,35 +89,6 @@ export default function Home() {
                 className="absolute top-0 left-0 w-full h-full rounded-md"
               />
             </div>
-            
-            <div className="mt-6">
-              <button
-                onClick={handleGenerateClips}
-                disabled={isGenerating}
-                className="w-full bg-green-600 text-white py-2 px-4 rounded-md hover:bg-green-700 focus:outline-none focus:ring-2 focus:ring-green-500 focus:ring-offset-2 disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                {isGenerating ? 'Generating Clips...' : 'Generate Clips'}
-              </button>
-            </div>
-
-            {clips.length > 0 && (
-              <div className="mt-6">
-                <h3 className="text-lg font-semibold text-gray-900 mb-4">Generated Clips</h3>
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                  {clips.map((clip) => (
-                    <div
-                      key={clip.id}
-                      className="p-4 bg-white border border-gray-200 rounded-lg shadow-sm hover:shadow-md transition-shadow duration-200"
-                    >
-                      <div className="flex items-center justify-between mb-2">
-                        <span className="text-sm font-medium text-gray-500">Clip #{clip.id}</span>
-                      </div>
-                      <p className="text-gray-700 text-center">{clip.text}</p>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
           </div>
         )}
       </div>
