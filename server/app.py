@@ -402,25 +402,35 @@ def cut_clips():
         if not clip_files:
             return jsonify({'error': 'Failed to create any clips'}), 500
         
-        # Copy clips to tiktok folder
+        # Copy clips to tiktok folder BEFORE zipping
         tiktok_clips = []
         for clip_file in clip_files:
+            if not clip_file.exists():
+                print(f"Warning: Clip file {clip_file} does not exist")
+                continue
             tiktok_clip_path = TIKTOK_DIR / clip_file.name
             try:
                 shutil.copy2(clip_file, tiktok_clip_path)
-                tiktok_clips.append(str(tiktok_clip_path))
+                if tiktok_clip_path.exists():
+                    tiktok_clips.append(str(tiktok_clip_path))
+                    print(f"Copied {clip_file.name} to {TIKTOK_DIR}")
+                else:
+                    print(f"Error: Copy failed - {tiktok_clip_path} does not exist after copy")
             except Exception as e:
-                print(f"Error copying to tiktok folder: {e}")
+                print(f"Error copying {clip_file.name} to tiktok folder: {e}")
+                import traceback
+                traceback.print_exc()
         
         zip_filename = f'{video_id}_clips_{datetime.now().strftime("%Y%m%d_%H%M%S")}.zip'
         zip_path = ZIPS_DIR / zip_filename
         
         with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zipf:
             for clip_file in clip_files:
-                zipf.write(clip_file, clip_file.name)
-                clip_file.unlink()
+                if clip_file.exists():
+                    zipf.write(clip_file, clip_file.name)
+                    clip_file.unlink()
         
-        print(f"Saved {len(tiktok_clips)} clips to {TIKTOK_DIR}")
+        print(f"Saved {len(tiktok_clips)}/{len(clip_files)} clips to {TIKTOK_DIR}")
         
         return send_file(
             zip_path,
