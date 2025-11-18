@@ -27,8 +27,12 @@ export default function Home() {
   const [clips, setClips] = useState<Clip[]>([]);
   const [startTime, setStartTime] = useState('');
   const [endTime, setEndTime] = useState('');
+  const [isDragging, setIsDragging] = useState(false);
+  const [dragStart, setDragStart] = useState<number | null>(null);
+  const [dragEnd, setDragEnd] = useState<number | null>(null);
   const playerRef = useRef<any>(null);
   const playerDivRef = useRef<HTMLDivElement>(null);
+  const timelineRef = useRef<HTMLDivElement>(null);
   const intervalRef = useRef<NodeJS.Timeout | null>(null);
 
   const extractVideoId = (url: string): string | null => {
@@ -190,6 +194,152 @@ export default function Home() {
     setEndTime(formatTime(currentTime));
   };
 
+  const seekToTime = (seconds: number) => {
+    if (playerRef.current) {
+      try {
+        playerRef.current.seekTo(seconds, true);
+      } catch (e) {
+        console.error('Error seeking:', e);
+      }
+    }
+  };
+
+  const handleTimelineClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!timelineRef.current || !videoDuration) return;
+    
+    const rect = timelineRef.current.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const percentage = Math.max(0, Math.min(1, x / rect.width));
+    const seconds = percentage * videoDuration;
+    
+    seekToTime(seconds);
+  };
+
+  const handleTimelineMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!timelineRef.current || !videoDuration) return;
+    
+    setIsDragging(true);
+    const rect = timelineRef.current.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const percentage = Math.max(0, Math.min(1, x / rect.width));
+    const seconds = percentage * videoDuration;
+    
+    setDragStart(seconds);
+    setDragEnd(seconds);
+    seekToTime(seconds);
+  };
+
+  const handleTimelineMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!isDragging || !timelineRef.current || !videoDuration || dragStart === null) return;
+    
+    const rect = timelineRef.current.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const percentage = Math.max(0, Math.min(1, x / rect.width));
+    const seconds = percentage * videoDuration;
+    
+    setDragEnd(seconds);
+  };
+
+  const handleTimelineMouseUp = () => {
+    if (isDragging && dragStart !== null && dragEnd !== null) {
+      const start = Math.min(dragStart, dragEnd);
+      const end = Math.max(dragStart, dragEnd);
+      
+      if (end - start > 0.5) { // At least 0.5 seconds
+        setStartTime(formatTime(start));
+        setEndTime(formatTime(end));
+      }
+    }
+    
+    setIsDragging(false);
+    setDragStart(null);
+    setDragEnd(null);
+  };
+
+  // Keyboard shortcuts
+  useEffect(() => {
+    const handleKeyPress = (e: KeyboardEvent) => {
+      if (!playerRef.current || !videoDuration) return;
+      
+      // Spacebar to play/pause
+      if (e.code === 'Space' && document.activeElement?.tagName !== 'INPUT') {
+        e.preventDefault();
+        try {
+          const state = playerRef.current.getPlayerState();
+          if (state === 1) { // Playing
+            playerRef.current.pauseVideo();
+          } else {
+            playerRef.current.playVideo();
+          }
+        } catch (e) {
+          // Ignore errors
+        }
+      }
+      
+      // Arrow keys to seek
+      if (e.code === 'ArrowLeft' && document.activeElement?.tagName !== 'INPUT') {
+        e.preventDefault();
+        seekToTime(Math.max(0, currentTime - 5));
+      }
+      if (e.code === 'ArrowRight' && document.activeElement?.tagName !== 'INPUT') {
+        e.preventDefault();
+        seekToTime(Math.min(videoDuration, currentTime + 5));
+      }
+      
+      // '[' to set start, ']' to set end
+      if (e.key === '[' && document.activeElement?.tagName !== 'INPUT') {
+        e.preventDefault();
+        setStartTime(formatTime(currentTime));
+      }
+      if (e.key === ']' && document.activeElement?.tagName !== 'INPUT') {
+        e.preventDefault();
+        setEndTime(formatTime(currentTime));
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyPress);
+    return () => window.removeEventListener('keydown', handleKeyPress);
+  }, [currentTime, videoDuration]);
+
+  // Handle mouse up globally for drag
+  useEffect(() => {
+    const handleMouseUp = () => {
+      if (isDragging && dragStart !== null && dragEnd !== null) {
+        const start = Math.min(dragStart, dragEnd);
+        const end = Math.max(dragStart, dragEnd);
+        
+        if (end - start > 0.5) { // At least 0.5 seconds
+          setStartTime(formatTime(start));
+          setEndTime(formatTime(end));
+        }
+        
+        setIsDragging(false);
+        setDragStart(null);
+        setDragEnd(null);
+      }
+    };
+
+    const handleMouseMove = (e: MouseEvent) => {
+      if (isDragging && timelineRef.current && videoDuration && dragStart !== null) {
+        const rect = timelineRef.current.getBoundingClientRect();
+        const x = e.clientX - rect.left;
+        const percentage = Math.max(0, Math.min(1, x / rect.width));
+        const seconds = percentage * videoDuration;
+        setDragEnd(seconds);
+      }
+    };
+
+    if (isDragging) {
+      window.addEventListener('mouseup', handleMouseUp);
+      window.addEventListener('mousemove', handleMouseMove);
+    }
+    
+    return () => {
+      window.removeEventListener('mouseup', handleMouseUp);
+      window.removeEventListener('mousemove', handleMouseMove);
+    };
+  }, [isDragging, dragStart, dragEnd, videoDuration]);
+
   const handleAddClip = () => {
     if (!startTime || !endTime) {
       setError('Please set both start and end times');
@@ -336,6 +486,73 @@ export default function Home() {
             {videoDuration > 0 && (
               <div className="bg-white rounded-lg shadow-md p-6">
                 <h2 className="text-xl font-semibold text-gray-900 mb-4">Select Clips</h2>
+                
+                {/* Visual Timeline Scrubber */}
+                <div className="mb-6">
+                  <div className="mb-2 flex items-center justify-between text-sm text-gray-600">
+                    <span>Timeline (click to seek, drag to select range)</span>
+                    <span className="text-xs">Shortcuts: Space=Play/Pause, ←→=Seek ±5s, [=Start, ]=End</span>
+                  </div>
+                  <div
+                    ref={timelineRef}
+                    className="relative h-16 bg-gray-200 rounded-lg cursor-pointer overflow-hidden"
+                    onClick={handleTimelineClick}
+                    onMouseDown={handleTimelineMouseDown}
+                    onMouseMove={handleTimelineMouseMove}
+                  >
+                    {/* Existing clips visualization */}
+                    {clips.map((clip) => {
+                      const startPercent = (parseTime(clip.start) / videoDuration) * 100;
+                      const endPercent = (parseTime(clip.end) / videoDuration) * 100;
+                      const width = endPercent - startPercent;
+                      return (
+                        <div
+                          key={clip.id}
+                          className="absolute h-full bg-blue-400 opacity-60 border-l-2 border-r-2 border-blue-600"
+                          style={{
+                            left: `${startPercent}%`,
+                            width: `${width}%`,
+                          }}
+                          title={`${clip.start} - ${clip.end}`}
+                        />
+                      );
+                    })}
+                    
+                    {/* Current drag selection */}
+                    {isDragging && dragStart !== null && dragEnd !== null && (
+                      <div
+                        className="absolute h-full bg-purple-400 opacity-70 border-l-2 border-r-2 border-purple-600"
+                        style={{
+                          left: `${(Math.min(dragStart, dragEnd) / videoDuration) * 100}%`,
+                          width: `${(Math.abs(dragEnd - dragStart) / videoDuration) * 100}%`,
+                        }}
+                      />
+                    )}
+                    
+                    {/* Current playback position */}
+                    <div
+                      className="absolute top-0 bottom-0 w-0.5 bg-red-600 z-10"
+                      style={{
+                        left: `${(currentTime / videoDuration) * 100}%`,
+                      }}
+                    >
+                      <div className="absolute -top-1 left-1/2 transform -translate-x-1/2 w-3 h-3 bg-red-600 rounded-full border-2 border-white" />
+                    </div>
+                    
+                    {/* Time markers */}
+                    <div className="absolute bottom-0 left-0 right-0 h-4 flex items-end justify-between px-2 text-xs text-gray-500">
+                      <span>0:00</span>
+                      <span>{formatTime(videoDuration)}</span>
+                    </div>
+                  </div>
+                  
+                  {/* Drag selection preview */}
+                  {isDragging && dragStart !== null && dragEnd !== null && (
+                    <div className="mt-2 text-sm text-purple-600 font-mono">
+                      Selecting: {formatTime(Math.min(dragStart, dragEnd))} → {formatTime(Math.max(dragStart, dragEnd))}
+                    </div>
+                  )}
+                </div>
                 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
                   <div>
