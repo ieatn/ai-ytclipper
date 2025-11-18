@@ -23,6 +23,9 @@ declare global {
 }
 
 export default function Home() {
+  // Get API URL from environment variable, fallback to localhost for local development
+  const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4999';
+
   const [videoUrl, setVideoUrl] = useState('https://www.youtube.com/watch?v=q565mC3KeW4');
   const [videoId, setVideoId] = useState('');
   const [isLoading, setIsLoading] = useState(false);
@@ -157,7 +160,7 @@ export default function Home() {
     setError('');
 
     try {
-      const response = await fetch('http://localhost:4999/api/download_video', {
+      const response = await fetch(`${API_URL}/api/download_video`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -188,7 +191,7 @@ export default function Home() {
     setSelectedAutoClips(new Set());
 
     try {
-      const response = await fetch('http://localhost:4999/api/auto_extract_clips', {
+      const response = await fetch(`${API_URL}/api/auto_extract_clips`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -373,7 +376,7 @@ export default function Home() {
     setError('');
 
     try {
-      const response = await fetch('http://localhost:4999/api/cut_clips', {
+      const response = await fetch(`${API_URL}/api/cut_clips`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -394,7 +397,7 @@ export default function Home() {
         a.click();
         window.URL.revokeObjectURL(url);
         document.body.removeChild(a);
-        alert(`Clips created successfully!\n\nZIP file downloaded.\nIndividual clips saved to: ~/Documents/tiktok`);
+        alert(`Clips created successfully!\n\nZIP file downloaded.`);
       } else {
         const data = await response.json();
         setError(data.error || 'Failed to create clips');

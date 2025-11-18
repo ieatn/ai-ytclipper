@@ -7,6 +7,7 @@ import zipfile
 import re
 import urllib.request
 import shutil
+import os
 from scenedetect import VideoManager, SceneManager
 from scenedetect.detectors import ContentDetector
 from pathlib import Path
@@ -20,13 +21,30 @@ BASE_DIR = Path(__file__).parent
 DOWNLOADS_DIR = BASE_DIR / 'downloads'
 CLIPS_DIR = BASE_DIR / 'clips'
 ZIPS_DIR = BASE_DIR / 'zips'
-TIKTOK_DIR = Path.home() / 'Documents' / 'tiktok'
+
+# TIKTOK_DIR is optional - only use if environment variable is set or if local path exists
+TIKTOK_DIR = None
+tiktok_dir_path = os.environ.get('TIKTOK_DIR')
+if tiktok_dir_path:
+    TIKTOK_DIR = Path(tiktok_dir_path)
+else:
+    # Try local development path
+    local_tiktok_dir = Path.home() / 'Documents' / 'tiktok'
+    if local_tiktok_dir.parent.exists():
+        TIKTOK_DIR = local_tiktok_dir
 
 # Ensure directories exist
 DOWNLOADS_DIR.mkdir(exist_ok=True)
 CLIPS_DIR.mkdir(exist_ok=True)
 ZIPS_DIR.mkdir(exist_ok=True)
-TIKTOK_DIR.mkdir(exist_ok=True)
+
+# Only create TIKTOK_DIR if it's set and parent directory exists
+if TIKTOK_DIR and TIKTOK_DIR.parent.exists():
+    try:
+        TIKTOK_DIR.mkdir(exist_ok=True)
+    except Exception as e:
+        print(f"Warning: Could not create TIKTOK_DIR at {TIKTOK_DIR}: {e}")
+        TIKTOK_DIR = None
 
 def extract_video_id(url):
     """Extract video ID from YouTube URL"""
@@ -402,24 +420,27 @@ def cut_clips():
         if not clip_files:
             return jsonify({'error': 'Failed to create any clips'}), 500
         
-        # Copy clips to tiktok folder BEFORE zipping
+        # Copy clips to tiktok folder BEFORE zipping (only if TIKTOK_DIR is available)
         tiktok_clips = []
-        for clip_file in clip_files:
-            if not clip_file.exists():
-                print(f"Warning: Clip file {clip_file} does not exist")
-                continue
-            tiktok_clip_path = TIKTOK_DIR / clip_file.name
-            try:
-                shutil.copy2(clip_file, tiktok_clip_path)
-                if tiktok_clip_path.exists():
-                    tiktok_clips.append(str(tiktok_clip_path))
-                    print(f"Copied {clip_file.name} to {TIKTOK_DIR}")
-                else:
-                    print(f"Error: Copy failed - {tiktok_clip_path} does not exist after copy")
-            except Exception as e:
-                print(f"Error copying {clip_file.name} to tiktok folder: {e}")
-                import traceback
-                traceback.print_exc()
+        if TIKTOK_DIR and TIKTOK_DIR.exists():
+            for clip_file in clip_files:
+                if not clip_file.exists():
+                    print(f"Warning: Clip file {clip_file} does not exist")
+                    continue
+                tiktok_clip_path = TIKTOK_DIR / clip_file.name
+                try:
+                    shutil.copy2(clip_file, tiktok_clip_path)
+                    if tiktok_clip_path.exists():
+                        tiktok_clips.append(str(tiktok_clip_path))
+                        print(f"Copied {clip_file.name} to {TIKTOK_DIR}")
+                    else:
+                        print(f"Error: Copy failed - {tiktok_clip_path} does not exist after copy")
+                except Exception as e:
+                    print(f"Error copying {clip_file.name} to tiktok folder: {e}")
+                    import traceback
+                    traceback.print_exc()
+        else:
+            print("TIKTOK_DIR not available, skipping local copy (clips will only be in ZIP)")
         
         zip_filename = f'{video_id}_clips_{datetime.now().strftime("%Y%m%d_%H%M%S")}.zip'
         zip_path = ZIPS_DIR / zip_filename
@@ -430,7 +451,10 @@ def cut_clips():
                     zipf.write(clip_file, clip_file.name)
                     clip_file.unlink()
         
-        print(f"Saved {len(tiktok_clips)}/{len(clip_files)} clips to {TIKTOK_DIR}")
+        if TIKTOK_DIR:
+            print(f"Saved {len(tiktok_clips)}/{len(clip_files)} clips to {TIKTOK_DIR}")
+        else:
+            print(f"Created {len(clip_files)} clips (ZIP only, TIKTOK_DIR not configured)")
         
         return send_file(
             zip_path,
