@@ -394,7 +394,7 @@ export default function Home() {
         a.click();
         window.URL.revokeObjectURL(url);
         document.body.removeChild(a);
-        alert('Clips created successfully!');
+        alert(`Clips created successfully!\n\nZIP file downloaded.\nIndividual clips saved to: ~/Documents/tiktok`);
       } else {
         const data = await response.json();
         setError(data.error || 'Failed to create clips');
