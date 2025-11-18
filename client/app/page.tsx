@@ -6,6 +6,13 @@ interface Clip {
   id: string;
   start: string;
   end: string;
+  score?: number;
+}
+
+interface AutoDetectedClip {
+  start: string;
+  end: string;
+  score: number;
 }
 
 declare global {
@@ -21,6 +28,9 @@ export default function Home() {
   const [isLoading, setIsLoading] = useState(false);
   const [isDownloading, setIsDownloading] = useState(false);
   const [isCreatingClips, setIsCreatingClips] = useState(false);
+  const [isAutoExtracting, setIsAutoExtracting] = useState(false);
+  const [autoDetectedClips, setAutoDetectedClips] = useState<AutoDetectedClip[]>([]);
+  const [selectedAutoClips, setSelectedAutoClips] = useState<Set<number>>(new Set());
   const [error, setError] = useState('');
   const [videoDuration, setVideoDuration] = useState(0);
   const [currentTime, setCurrentTime] = useState(0);
@@ -70,7 +80,6 @@ export default function Home() {
   };
 
   useEffect(() => {
-    // Wait for YouTube API to load
     const initPlayer = () => {
       if (window.YT && window.YT.Player && videoId && playerDivRef.current && !playerRef.current) {
         playerRef.current = new window.YT.Player(playerDivRef.current, {
@@ -81,46 +90,30 @@ export default function Home() {
           },
           events: {
             onReady: (event: any) => {
-              const duration = event.target.getDuration();
-              setVideoDuration(duration);
-              
-              // Update current time periodically
+              setVideoDuration(event.target.getDuration());
               intervalRef.current = setInterval(() => {
                 if (playerRef.current) {
                   try {
-                    const time = playerRef.current.getCurrentTime();
-                    setCurrentTime(time);
-                  } catch (e) {
-                    // Ignore errors
-                  }
+                    setCurrentTime(playerRef.current.getCurrentTime());
+                  } catch {}
                 }
               }, 100);
             },
-            onStateChange: (event: any) => {
-              // Update time when video state changes
-              if (playerRef.current) {
-                try {
-                  const time = playerRef.current.getCurrentTime();
-                  setCurrentTime(time);
-                } catch (e) {
-                  // Ignore errors
-                }
-              }
+            onStateChange: () => {
+              try {
+                setCurrentTime(playerRef.current?.getCurrentTime() || 0);
+              } catch {}
             }
           }
         });
       }
     };
 
-    if (window.YT && window.YT.Player) {
+    if (window.YT?.Player) {
       initPlayer();
     } else {
-      // Set up callback for when API loads
       window.onYouTubeIframeAPIReady = initPlayer;
-      // If API is already loaded but callback wasn't called
-      if (window.YT && window.YT.loaded) {
-        initPlayer();
-      }
+      if (window.YT?.loaded) initPlayer();
     }
 
     return () => {
@@ -154,6 +147,8 @@ export default function Home() {
     setClips([]);
     setStartTime('');
     setEndTime('');
+    setAutoDetectedClips([]);
+    setSelectedAutoClips(new Set());
     setIsLoading(false);
   };
 
@@ -186,113 +181,113 @@ export default function Home() {
     }
   };
 
-  const handleSetStartTime = () => {
-    setStartTime(formatTime(currentTime));
-  };
+  const handleAutoExtract = async () => {
+    setIsAutoExtracting(true);
+    setError('');
+    setAutoDetectedClips([]);
+    setSelectedAutoClips(new Set());
 
-  const handleSetEndTime = () => {
-    setEndTime(formatTime(currentTime));
-  };
+    try {
+      const response = await fetch('http://localhost:4999/api/auto_extract_clips', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          video_id: videoId,
+          video_url: videoUrl,
+        }),
+      });
 
-  const seekToTime = (seconds: number) => {
-    if (playerRef.current) {
-      try {
-        playerRef.current.seekTo(seconds, true);
-      } catch (e) {
-        console.error('Error seeking:', e);
+      const data = await response.json();
+
+      if (response.ok && data.success) {
+        setAutoDetectedClips(data.clips || []);
+        setSelectedAutoClips(new Set(data.clips?.map((_: any, i: number) => i) || []));
+      } else {
+        setError(data.error || 'Failed to auto-extract clips');
       }
+    } catch (error) {
+      setError('Failed to connect to server');
+      console.error('Error:', error);
+    } finally {
+      setIsAutoExtracting(false);
     }
   };
 
-  const handleTimelineClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (!timelineRef.current || !videoDuration) return;
-    
+  const handleAddAutoClips = (addAll: boolean = false) => {
+    const clipsToAdd = addAll
+      ? autoDetectedClips
+      : autoDetectedClips.filter((_, i) => selectedAutoClips.has(i));
+
+    clipsToAdd.forEach((clip) => {
+      const newClip: Clip = {
+        id: Date.now().toString() + Math.random(),
+        start: clip.start,
+        end: clip.end,
+        score: clip.score,
+      };
+      setClips((prev) => [...prev, newClip]);
+    });
+
+    setAutoDetectedClips([]);
+    setSelectedAutoClips(new Set());
+  };
+
+  const handleToggleAutoClip = (index: number) => {
+    setSelectedAutoClips((prev) => {
+      const newSet = new Set(prev);
+      if (newSet.has(index)) {
+        newSet.delete(index);
+      } else {
+        newSet.add(index);
+      }
+      return newSet;
+    });
+  };
+
+  const getTimeFromEvent = (e: React.MouseEvent<HTMLDivElement> | MouseEvent): number => {
+    if (!timelineRef.current || !videoDuration) return 0;
     const rect = timelineRef.current.getBoundingClientRect();
     const x = e.clientX - rect.left;
-    const percentage = Math.max(0, Math.min(1, x / rect.width));
-    const seconds = percentage * videoDuration;
-    
-    seekToTime(seconds);
+    return Math.max(0, Math.min(1, x / rect.width)) * videoDuration;
+  };
+
+  const seekToTime = (seconds: number) => {
+    try {
+      playerRef.current?.seekTo(seconds, true);
+    } catch {}
+  };
+
+  const handleTimelineClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!isDragging) seekToTime(getTimeFromEvent(e));
   };
 
   const handleTimelineMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (!timelineRef.current || !videoDuration) return;
-    
+    const seconds = getTimeFromEvent(e);
     setIsDragging(true);
-    const rect = timelineRef.current.getBoundingClientRect();
-    const x = e.clientX - rect.left;
-    const percentage = Math.max(0, Math.min(1, x / rect.width));
-    const seconds = percentage * videoDuration;
-    
     setDragStart(seconds);
     setDragEnd(seconds);
     seekToTime(seconds);
   };
 
-  const handleTimelineMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (!isDragging || !timelineRef.current || !videoDuration || dragStart === null) return;
-    
-    const rect = timelineRef.current.getBoundingClientRect();
-    const x = e.clientX - rect.left;
-    const percentage = Math.max(0, Math.min(1, x / rect.width));
-    const seconds = percentage * videoDuration;
-    
-    setDragEnd(seconds);
-  };
-
-  const handleTimelineMouseUp = () => {
-    if (isDragging && dragStart !== null && dragEnd !== null) {
-      const start = Math.min(dragStart, dragEnd);
-      const end = Math.max(dragStart, dragEnd);
-      
-      if (end - start > 0.5) { // At least 0.5 seconds
-        setStartTime(formatTime(start));
-        setEndTime(formatTime(end));
-      }
-    }
-    
-    setIsDragging(false);
-    setDragStart(null);
-    setDragEnd(null);
-  };
-
-  // Keyboard shortcuts
   useEffect(() => {
     const handleKeyPress = (e: KeyboardEvent) => {
-      if (!playerRef.current || !videoDuration) return;
+      if (!playerRef.current || !videoDuration || document.activeElement?.tagName === 'INPUT') return;
       
-      // Spacebar to play/pause
-      if (e.code === 'Space' && document.activeElement?.tagName !== 'INPUT') {
-        e.preventDefault();
+      e.preventDefault();
+      if (e.code === 'Space') {
         try {
           const state = playerRef.current.getPlayerState();
-          if (state === 1) { // Playing
-            playerRef.current.pauseVideo();
-          } else {
-            playerRef.current.playVideo();
-          }
-        } catch (e) {
-          // Ignore errors
-        }
-      }
-      
-      // Arrow keys to seek
-      if (e.code === 'ArrowLeft' && document.activeElement?.tagName !== 'INPUT') {
-        e.preventDefault();
+          state === 1 ? playerRef.current.pauseVideo() : playerRef.current.playVideo();
+        } catch {}
+      } else if (e.code === 'ArrowLeft') {
         seekToTime(Math.max(0, currentTime - 5));
-      }
-      if (e.code === 'ArrowRight' && document.activeElement?.tagName !== 'INPUT') {
-        e.preventDefault();
+      } else if (e.code === 'ArrowRight') {
         seekToTime(Math.min(videoDuration, currentTime + 5));
-      }
-      
-      // '[' to set start, ']' to set end
-      if (e.key === '[' && document.activeElement?.tagName !== 'INPUT') {
-        e.preventDefault();
+      } else if (e.key === '[') {
         setStartTime(formatTime(currentTime));
-      }
-      if (e.key === ']' && document.activeElement?.tagName !== 'INPUT') {
-        e.preventDefault();
+      } else if (e.key === ']') {
         setEndTime(formatTime(currentTime));
       }
     };
@@ -301,39 +296,29 @@ export default function Home() {
     return () => window.removeEventListener('keydown', handleKeyPress);
   }, [currentTime, videoDuration]);
 
-  // Handle mouse up globally for drag
   useEffect(() => {
+    if (!isDragging) return;
+
     const handleMouseUp = () => {
-      if (isDragging && dragStart !== null && dragEnd !== null) {
+      if (dragStart !== null && dragEnd !== null) {
         const start = Math.min(dragStart, dragEnd);
         const end = Math.max(dragStart, dragEnd);
-        
-        if (end - start > 0.5) { // At least 0.5 seconds
+        if (end - start > 0.5) {
           setStartTime(formatTime(start));
           setEndTime(formatTime(end));
         }
-        
-        setIsDragging(false);
-        setDragStart(null);
-        setDragEnd(null);
       }
+      setIsDragging(false);
+      setDragStart(null);
+      setDragEnd(null);
     };
 
     const handleMouseMove = (e: MouseEvent) => {
-      if (isDragging && timelineRef.current && videoDuration && dragStart !== null) {
-        const rect = timelineRef.current.getBoundingClientRect();
-        const x = e.clientX - rect.left;
-        const percentage = Math.max(0, Math.min(1, x / rect.width));
-        const seconds = percentage * videoDuration;
-        setDragEnd(seconds);
-      }
+      if (dragStart !== null) setDragEnd(getTimeFromEvent(e));
     };
 
-    if (isDragging) {
-      window.addEventListener('mouseup', handleMouseUp);
-      window.addEventListener('mousemove', handleMouseMove);
-    }
-    
+    window.addEventListener('mouseup', handleMouseUp);
+    window.addEventListener('mousemove', handleMouseMove);
     return () => {
       window.removeEventListener('mouseup', handleMouseUp);
       window.removeEventListener('mousemove', handleMouseMove);
@@ -397,7 +382,6 @@ export default function Home() {
       });
 
       if (response.ok) {
-        // Download the ZIP file
         const blob = await response.blob();
         const url = window.URL.createObjectURL(blob);
         const a = document.createElement('a');
@@ -407,7 +391,6 @@ export default function Home() {
         a.click();
         window.URL.revokeObjectURL(url);
         document.body.removeChild(a);
-        
         alert('Clips created successfully!');
       } else {
         const data = await response.json();
@@ -473,19 +456,78 @@ export default function Home() {
                     <span className="ml-2">/ {formatTime(videoDuration)}</span>
                   )}
                 </div>
-                <button
-                  onClick={handleDownload}
-                  disabled={isDownloading}
-                  className="bg-green-600 text-white py-2 px-4 rounded-md hover:bg-green-700 focus:outline-none focus:ring-2 focus:ring-green-500 focus:ring-offset-2 disabled:opacity-50 disabled:cursor-not-allowed"
-                >
-                  {isDownloading ? 'Downloading...' : 'Download Video'}
-                </button>
+                <div className="flex gap-2">
+                  <button
+                    onClick={handleDownload}
+                    disabled={isDownloading}
+                    className="bg-green-600 text-white py-2 px-4 rounded-md hover:bg-green-700 focus:outline-none focus:ring-2 focus:ring-green-500 focus:ring-offset-2 disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    {isDownloading ? 'Downloading...' : 'Download Video'}
+                  </button>
+                  {videoDuration > 0 && !isDownloading && (
+                    <button
+                      onClick={handleAutoExtract}
+                      disabled={isAutoExtracting}
+                      className="bg-orange-600 text-white py-2 px-4 rounded-md hover:bg-orange-700 focus:outline-none focus:ring-2 focus:ring-orange-500 focus:ring-offset-2 disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      {isAutoExtracting ? 'Extracting...' : 'Auto Extract Clips'}
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
 
             {videoDuration > 0 && (
               <div className="bg-white rounded-lg shadow-md p-6">
                 <h2 className="text-xl font-semibold text-gray-900 mb-4">Select Clips</h2>
+                
+                {autoDetectedClips.length > 0 && (
+                  <div className="mb-6 p-4 bg-blue-50 rounded-lg border border-blue-200">
+                    <div className="flex items-center justify-between mb-3">
+                      <h3 className="text-lg font-medium text-gray-900">
+                        Auto-Detected Clips ({autoDetectedClips.length})
+                      </h3>
+                      <div className="flex gap-2">
+                        <button
+                          onClick={() => handleAddAutoClips(false)}
+                          disabled={selectedAutoClips.size === 0}
+                          className="bg-blue-600 text-white px-3 py-1 rounded-md hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed text-sm"
+                        >
+                          Add Selected ({selectedAutoClips.size})
+                        </button>
+                        <button
+                          onClick={() => handleAddAutoClips(true)}
+                          className="bg-blue-600 text-white px-3 py-1 rounded-md hover:bg-blue-700 text-sm"
+                        >
+                          Add All
+                        </button>
+                      </div>
+                    </div>
+                    <div className="max-h-64 overflow-y-auto space-y-2">
+                      {autoDetectedClips.map((clip, index) => (
+                        <div
+                          key={index}
+                          className="flex items-center gap-3 p-2 bg-white rounded border border-gray-200 hover:bg-gray-50"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={selectedAutoClips.has(index)}
+                            onChange={() => handleToggleAutoClip(index)}
+                            className="w-4 h-4 text-blue-600 rounded"
+                          />
+                          <span className="font-mono text-sm flex-1">
+                            {clip.start} → {clip.end}
+                          </span>
+                          {clip.score && (
+                            <span className="text-xs text-gray-500">
+                              Score: {clip.score.toFixed(2)}
+                            </span>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
                 
                 {/* Visual Timeline Scrubber */}
                 <div className="mb-6">
@@ -498,7 +540,6 @@ export default function Home() {
                     className="relative h-16 bg-gray-200 rounded-lg cursor-pointer overflow-hidden"
                     onClick={handleTimelineClick}
                     onMouseDown={handleTimelineMouseDown}
-                    onMouseMove={handleTimelineMouseMove}
                   >
                     {/* Existing clips visualization */}
                     {clips.map((clip) => {
@@ -569,7 +610,7 @@ export default function Home() {
                       />
                       <button
                         type="button"
-                        onClick={handleSetStartTime}
+                        onClick={() => setStartTime(formatTime(currentTime))}
                         className="bg-blue-600 text-white px-4 py-2 rounded-md hover:bg-blue-700"
                       >
                         Set
@@ -591,7 +632,7 @@ export default function Home() {
                       />
                       <button
                         type="button"
-                        onClick={handleSetEndTime}
+                        onClick={() => setEndTime(formatTime(currentTime))}
                         className="bg-blue-600 text-white px-4 py-2 rounded-md hover:bg-blue-700"
                       >
                         Set

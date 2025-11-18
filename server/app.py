@@ -1,11 +1,13 @@
 from flask import Flask, request, jsonify, send_file
 from flask_cors import CORS
 import yt_dlp
-from yt_dlp import YoutubeDL
 from yt_dlp.utils import DownloadError
 import subprocess
 import zipfile
 import re
+import urllib.request
+from scenedetect import VideoManager, SceneManager
+from scenedetect.detectors import ContentDetector
 from pathlib import Path
 from datetime import datetime
 
@@ -50,9 +52,174 @@ def time_to_seconds(time_str):
     except (ValueError, AttributeError):
         raise ValueError(f"Invalid time format: {time_str}")
 
-@app.route('/')
-def hello_world():
-    return 'Hello, World!'
+def seconds_to_time(seconds):
+    """Convert seconds to HH:MM:SS or MM:SS"""
+    hrs = int(seconds // 3600)
+    mins = int((seconds % 3600) // 60)
+    secs = int(seconds % 60)
+    if hrs > 0:
+        return f"{hrs:02d}:{mins:02d}:{secs:02d}"
+    return f"{mins:02d}:{secs:02d}"
+
+def detect_scenes(video_path):
+    """Detect scene changes in video"""
+    scene_list = []
+    try:
+        video_manager = VideoManager([str(video_path)])
+        scene_manager = SceneManager()
+        scene_manager.add_detector(ContentDetector(threshold=30.0))
+        video_manager.set_duration()
+        video_manager.start()
+        scene_manager.detect_scenes(frame_source=video_manager, show_progress=False)
+        scene_list = scene_manager.get_scene_list()
+        video_manager.release()
+    except Exception as e:
+        print(f"Scene detection error: {e}")
+        try:
+            if 'video_manager' in locals():
+                video_manager.release()
+        except:
+            pass
+    return scene_list
+
+def extract_transcript(video_url):
+    """Extract transcript/subtitles from video"""
+    transcript_data = []
+    try:
+        ydl_opts = {
+            'writesubtitles': True,
+            'writeautomaticsub': True,
+            'subtitleslangs': ['en'],
+            'skip_download': True,
+            'quiet': True,
+        }
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(video_url, download=False)
+            if 'subtitles' in info or 'automatic_captions' in info:
+                subs = info.get('subtitles', {}) or info.get('automatic_captions', {})
+                if 'en' in subs:
+                    sub_url = subs['en'][0]['url']
+                    try:
+                        with urllib.request.urlopen(sub_url, timeout=10) as response:
+                            subtitle_text = response.read().decode('utf-8')
+                            transcript_data = parse_subtitles(subtitle_text)
+                    except:
+                        pass
+    except Exception as e:
+        print(f"Transcript extraction error: {e}")
+    return transcript_data
+
+def parse_subtitles(subtitle_text):
+    """Parse subtitle text into timestamped segments"""
+    segments = []
+    try:
+        if subtitle_text.startswith('WEBVTT') or '-->' in subtitle_text:
+            lines = subtitle_text.split('\n')
+            current_start = None
+            current_text = []
+            for line in lines:
+                if '-->' in line:
+                    if current_start is not None and current_text:
+                        segments.append({
+                            'start': current_start,
+                            'text': ' '.join(current_text)
+                        })
+                    times = line.split('-->')
+                    if len(times) == 2:
+                        current_start = parse_subtitle_time(times[0].strip())
+                        current_text = []
+                elif line.strip() and current_start is not None:
+                    current_text.append(line.strip())
+            if current_start is not None and current_text:
+                segments.append({
+                    'start': current_start,
+                    'text': ' '.join(current_text)
+                })
+    except Exception as e:
+        print(f"Subtitle parsing error: {e}")
+    return segments
+
+def parse_subtitle_time(time_str):
+    """Parse subtitle timestamp to seconds"""
+    try:
+        parts = time_str.replace(',', '.').split(':')
+        if len(parts) == 3:
+            return float(parts[0]) * 3600 + float(parts[1]) * 60 + float(parts[2])
+    except:
+        pass
+    return 0
+
+def analyze_audio(video_path, start_time, end_time):
+    """Analyze audio segment for activity"""
+    try:
+        duration = end_time - start_time
+        result = subprocess.run(
+            [
+                'ffprobe', '-v', 'error',
+                '-select_streams', 'a:0',
+                '-show_entries', 'stream=codec_name',
+                '-of', 'json',
+                '-ss', str(start_time),
+                '-t', str(duration),
+                str(video_path)
+            ],
+            capture_output=True,
+            text=True,
+            timeout=5
+        )
+        audio_activity = 0.5
+        try:
+            result_vol = subprocess.run(
+                [
+                    'ffmpeg', '-i', str(video_path),
+                    '-ss', str(start_time),
+                    '-t', str(duration),
+                    '-af', 'volumedetect',
+                    '-f', 'null',
+                    '-'
+                ],
+                capture_output=True,
+                text=True,
+                timeout=5
+            )
+            if 'mean_volume' in result_vol.stderr:
+                for line in result_vol.stderr.split('\n'):
+                    if 'mean_volume' in line:
+                        vol = float(re.search(r'mean_volume: ([\d.-]+)', line).group(1))
+                        audio_activity = max(0, min(1, (vol + 30) / 30))
+        except:
+            pass
+        return audio_activity
+    except:
+        return 0.5
+
+def score_segment(start_time, end_time, transcript_segments, audio_score, scene_score):
+    """Score a segment based on multiple factors"""
+    duration = end_time - start_time
+    if duration < 5 or duration > 30:
+        return 0
+    
+    score = 0.3
+    
+    transcript_score = 0
+    keyword_density = 0
+    if transcript_segments:
+        segment_text = []
+        for seg in transcript_segments:
+            if start_time <= seg['start'] < end_time:
+                segment_text.append(seg.get('text', ''))
+        if segment_text:
+            text = ' '.join(segment_text).lower()
+            words = text.split()
+            if len(words) > 0:
+                keyword_density = len([w for w in words if len(w) > 4]) / len(words)
+                transcript_score = min(1.0, keyword_density * 2)
+    
+    score += transcript_score * 0.4
+    score += audio_score * 0.2
+    score += scene_score * 0.1
+    
+    return score
 
 @app.route('/api/download_video', methods=['POST'])
 def download_video():
@@ -89,8 +256,6 @@ def download_video():
                 'message': 'Video already downloaded'
             }), 200
         
-        # Download video with yt-dlp
-        # Add headers to avoid 403 errors
         ydl_opts = {
             'format': 'bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best',
             'outtmpl': str(DOWNLOADS_DIR / f'{video_id}.%(ext)s'),
@@ -122,28 +287,21 @@ def download_video():
                 duration = info.get('duration', 0)
                 title = info.get('title', 'Unknown')
                 
-                # Get the actual downloaded filename from yt-dlp
-                # After download, the filename is in the info dict
                 if 'requested_downloads' in info and len(info['requested_downloads']) > 0:
                     downloaded_file = Path(info['requested_downloads'][0].get('filepath', ''))
                 elif '_filename' in info:
                     downloaded_file = Path(info['_filename'])
                 else:
-                    # Fallback: search for downloaded file by video_id
                     for ext in ['mp4', 'webm', 'mkv', 'm4a']:
                         potential_file = DOWNLOADS_DIR / f'{video_id}.{ext}'
                         if potential_file.exists():
                             downloaded_file = potential_file
                             break
-                
-                # If still not found, search all files in downloads directory
                 if not downloaded_file or not downloaded_file.exists():
                     for file in DOWNLOADS_DIR.glob(f'{video_id}.*'):
                         if file.is_file():
                             downloaded_file = file
                             break
-                
-                # Convert to mp4 if needed
                 if downloaded_file and downloaded_file.exists() and downloaded_file.suffix != '.mp4':
                     output_file = DOWNLOADS_DIR / f'{video_id}.mp4'
                     try:
@@ -155,19 +313,9 @@ def download_video():
                         )
                         downloaded_file.unlink()
                         downloaded_file = output_file
-                    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, FileNotFoundError) as e:
-                        # If conversion fails, try to use the original file
-                        print(f"Warning: Could not convert to mp4: {e}")
-                        # Still try to proceed with original file
+                    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, FileNotFoundError):
                         pass
-        except DownloadError as e:
-            error_msg = str(e)
-            if '403' in error_msg or 'Forbidden' in error_msg:
-                return jsonify({
-                    'error': 'YouTube blocked the download (403 Forbidden). Try updating yt-dlp: pip install --upgrade yt-dlp'
-                }), 403
-            return jsonify({'error': f'Download error: {error_msg}'}), 500
-        except Exception as e:
+        except (DownloadError, Exception) as e:
             error_msg = str(e)
             if '403' in error_msg or 'Forbidden' in error_msg:
                 return jsonify({
@@ -199,21 +347,18 @@ def cut_clips():
         if not video_id:
             return jsonify({'error': 'No video_id provided'}), 400
         
-        if not clips or len(clips) == 0:
+        if not clips:
             return jsonify({'error': 'No clips provided'}), 400
         
         video_file = DOWNLOADS_DIR / f'{video_id}.mp4'
         if not video_file.exists():
             return jsonify({'error': 'Video not found. Please download the video first.'}), 404
         
-        # Clear clips directory
         for file in CLIPS_DIR.glob('*'):
             if file.is_file():
                 file.unlink()
         
         clip_files = []
-        
-        # Cut each clip
         for i, clip in enumerate(clips):
             start_time = clip.get('start')
             end_time = clip.get('end')
@@ -221,7 +366,6 @@ def cut_clips():
             if not start_time or not end_time:
                 continue
             
-            # Convert time to seconds
             start_seconds = time_to_seconds(start_time)
             end_seconds = time_to_seconds(end_time)
             duration = end_seconds - start_seconds
@@ -229,11 +373,9 @@ def cut_clips():
             if duration <= 0:
                 continue
             
-            # Generate clip filename
             clip_filename = f'{video_id}_clip_{i+1}_{start_time.replace(":", "-")}_to_{end_time.replace(":", "-")}.mp4'
             clip_path = CLIPS_DIR / clip_filename
             
-            # Cut video with ffmpeg
             try:
                 subprocess.run(
                     [
@@ -257,19 +399,14 @@ def cut_clips():
         if not clip_files:
             return jsonify({'error': 'Failed to create any clips'}), 500
         
-        # Create ZIP file
         zip_filename = f'{video_id}_clips_{datetime.now().strftime("%Y%m%d_%H%M%S")}.zip'
         zip_path = ZIPS_DIR / zip_filename
         
         with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zipf:
             for clip_file in clip_files:
                 zipf.write(clip_file, clip_file.name)
+                clip_file.unlink()
         
-        # Clean up individual clip files
-        for clip_file in clip_files:
-            clip_file.unlink()
-        
-        # Return ZIP file
         return send_file(
             zip_path,
             mimetype='application/zip',
@@ -279,6 +416,95 @@ def cut_clips():
         
     except Exception as e:
         return jsonify({'error': f'Failed to create clips: {str(e)}'}), 500
+
+@app.route('/api/auto_extract_clips', methods=['POST'])
+def auto_extract_clips():
+    try:
+        data = request.get_json()
+        video_id = data.get('video_id')
+        video_url = data.get('video_url')
+        
+        if not video_id:
+            return jsonify({'error': 'No video_id provided'}), 400
+        
+        video_file = DOWNLOADS_DIR / f'{video_id}.mp4'
+        if not video_file.exists():
+            return jsonify({'error': 'Video not found. Please download the video first.'}), 404
+        
+        print(f"Starting auto extraction for {video_id}")
+        
+        scene_list = detect_scenes(video_file)
+        print(f"Detected {len(scene_list)} scenes")
+        
+        transcript_segments = []
+        if video_url:
+            transcript_segments = extract_transcript(video_url)
+            print(f"Extracted {len(transcript_segments)} transcript segments")
+        
+        detected_clips = []
+        
+        if not scene_list:
+            try:
+                result = subprocess.run(
+                    ['ffprobe', '-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', str(video_file)],
+                    capture_output=True,
+                    text=True,
+                    check=True
+                )
+                duration = float(result.stdout.strip())
+                segment_length = 15
+                for start in range(0, int(duration), segment_length):
+                    end = min(start + segment_length, duration)
+                    if end - start >= 5:
+                        detected_clips.append({
+                            'start': seconds_to_time(start),
+                            'end': seconds_to_time(end),
+                            'score': 0.5
+                        })
+            except:
+                pass
+        else:
+            for i, (start_time, end_time) in enumerate(scene_list):
+                start_sec = start_time.get_seconds()
+                end_sec = end_time.get_seconds() if end_time else start_sec + 30
+                duration = end_sec - start_sec
+                
+                if duration > 30:
+                    segments = int(duration / 30) + 1
+                    segment_duration = duration / segments
+                    for j in range(segments):
+                        seg_start = start_sec + (j * segment_duration)
+                        seg_end = min(seg_start + segment_duration, end_sec)
+                        if seg_end - seg_start >= 5:
+                            audio_score = analyze_audio(video_file, seg_start, seg_end)
+                            scene_score = 1.0 if j == 0 else 0.5
+                            score = score_segment(seg_start, seg_end, transcript_segments, audio_score, scene_score)
+                            if score > 0.3:
+                                detected_clips.append({
+                                    'start': seconds_to_time(seg_start),
+                                    'end': seconds_to_time(seg_end),
+                                    'score': round(score, 2)
+                                })
+                elif duration >= 5:
+                    audio_score = analyze_audio(video_file, start_sec, end_sec)
+                    score = score_segment(start_sec, end_sec, transcript_segments, audio_score, 1.0)
+                    if score > 0.3:
+                        detected_clips.append({
+                            'start': seconds_to_time(start_sec),
+                            'end': seconds_to_time(end_sec),
+                            'score': round(score, 2)
+                        })
+        
+        detected_clips.sort(key=lambda x: x['score'], reverse=True)
+        
+        return jsonify({
+            'success': True,
+            'clips': detected_clips,
+            'count': len(detected_clips)
+        }), 200
+        
+    except Exception as e:
+        return jsonify({'error': f'Failed to auto-extract clips: {str(e)}'}), 500
 
 if __name__ == '__main__':
     app.run(host='0.0.0.0', port=4999, debug=True)
