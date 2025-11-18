@@ -204,6 +204,9 @@ export default function Home() {
       if (response.ok && data.success) {
         setAutoDetectedClips(data.clips || []);
         setSelectedAutoClips(new Set(data.clips?.map((_: any, i: number) => i) || []));
+        if (data.limited && data.total_detected) {
+          alert(`Found ${data.total_detected} clips, showing top ${data.clips.length} by score`);
+        }
       } else {
         setError(data.error || 'Failed to auto-extract clips');
       }

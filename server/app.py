@@ -497,10 +497,17 @@ def auto_extract_clips():
         
         detected_clips.sort(key=lambda x: x['score'], reverse=True)
         
+        max_clips = 100
+        total_detected = len(detected_clips)
+        if len(detected_clips) > max_clips:
+            detected_clips = detected_clips[:max_clips]
+        
         return jsonify({
             'success': True,
             'clips': detected_clips,
-            'count': len(detected_clips)
+            'count': len(detected_clips),
+            'total_detected': total_detected,
+            'limited': total_detected > max_clips
         }), 200
         
     except Exception as e:
